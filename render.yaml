@@ -3,7 +3,7 @@
 # Ele cria automaticamente os dois serviços abaixo a partir da branch "main".
 
 services:
-  # ── Backend: API FastAPI + SQLite ────────────────────────────────
+  # ── Backend: API FastAPI + PostgreSQL ────────────────────────────────
   - type: web
     name: fitsaas-backend
     runtime: python
@@ -18,6 +18,13 @@ services:
         value: 3.11.11
       - key: CORS_ORIGINS
         value: https://fitsaas-frontend-x05c.onrender.com,http://localhost:5173,http://127.0.0.1:5173
+      # Preencha os dois no painel do Render (nunca no git).
+      # Sem DATABASE_URL o app usa SQLite em disco temporario e as contas
+      # sao perdidas a cada reinicio.
+      - key: DATABASE_URL
+        sync: false
+      - key: HERMES_API_KEY
+        sync: false
 
   # ── Frontend: SPA React/Vite (build estático) ────────────────────
   - type: web
