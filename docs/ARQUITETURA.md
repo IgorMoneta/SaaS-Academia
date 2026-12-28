@@ -39,7 +39,6 @@ Entrada conceitual:
 
 ```json
 {
-  "user_id": "u1",
   "meta_semanal": 4,
   "measurements": [],
   "load_logs": [],
@@ -58,15 +57,14 @@ Calculos deterministicos sao:
 
 A LLM fica responsavel por interpretacao e comunicacao.
 
-## Persistencia
-
-O backend possui uma primeira camada de persistencia em SQLite e expoe:
+## Persistencia e autenticacao
 
 ```text
-GET /api/state
-PUT /api/state
+POST /api/auth/register | /login | /logout
+GET  /api/state
+PUT  /api/state   { "state": {...}, "revision": 3 }
 ```
 
-Essa camada permite sair do armazenamento exclusivo no navegador.
-Para producao, a proxima etapa recomendada e mover a persistencia para
-PostgreSQL/Supabase, com autenticacao e permissao por usuario.
+O usuario vem sempre da sessao, nunca do corpo da requisicao. Os dados ficam em
+PostgreSQL (`DATABASE_URL`) ou SQLite no desenvolvimento. `revision` impede que
+um estado antigo sobrescreva um mais novo.

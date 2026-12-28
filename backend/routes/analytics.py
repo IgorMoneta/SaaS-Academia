@@ -8,7 +8,6 @@ router = APIRouter()
 
 
 class FitnessData(BaseModel):
-    user_id: str | None = None
     meta_semanal: int | None = None
     measurements: list[dict] = []
     load_logs: list[dict] = []

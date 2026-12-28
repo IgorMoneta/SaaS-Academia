@@ -1,15 +1,34 @@
+import logging
 import os
+from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from routes import agent, analytics, generator, state
+from routes import agent, analytics, auth, generator, state
+from services import app_database
+from services.security import current_account
 
 
 load_dotenv()
 
+logger = logging.getLogger("uvicorn.error")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    app_database.init_db()
+    if os.getenv("RENDER") and not app_database.using_postgres():
+        logger.warning(
+            "DATABASE_URL nao configurada: o SQLite do Render e temporario e "
+            "contas e treinos serao perdidos a cada reinicio."
+        )
+    yield
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="FitSaaS API",
     version="2.0.0",
     description="Analytics de treino + integração com Hermes Agent.",
@@ -41,10 +60,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(analytics.router, prefix="/api")
-app.include_router(agent.router, prefix="/api")
+app.include_router(auth.router, prefix="/api")
 app.include_router(state.router, prefix="/api")
-app.include_router(generator.router, prefix="/api")
+
+# Todas as demais rotas exigem sessao valida.
+for router in (analytics.router, agent.router, generator.router):
+    app.include_router(
+        router, prefix="/api", dependencies=[Depends(current_account)]
+    )
 
 
 @app.get("/")

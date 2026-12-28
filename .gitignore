@@ -7,3 +7,8 @@ backend/.venv/
 __pycache__/
 *.pyc
 .DS_Store
+
+# Bancos locais: nunca versionar (contem dados pessoais)
+*.sqlite3
+*.sqlite3-*
+*.db
