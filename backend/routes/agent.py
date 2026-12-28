@@ -1,14 +1,16 @@
 import json
+import logging
 
-import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from services.fitness_analytics import build_fitness_summary
 from services.hermes_client import HermesClient
+from services.security import agent_limiter, current_account
 
 
 router = APIRouter()
+logger = logging.getLogger("uvicorn.error")
 
 
 SYSTEM_PROMPT = """Você é o assistente de insights do FitSaaS.
@@ -37,7 +39,6 @@ class HistoryItem(BaseModel):
 
 
 class AgentInput(BaseModel):
-    user_id: str | None = None
     meta_semanal: int | None = None
     message: str = Field(min_length=1, max_length=2000)
     historico: list[HistoryItem] = []
@@ -113,7 +114,10 @@ def generate_fallback_insight(analytics: dict, message: str) -> str:
 
 
 @router.post("/agent")
-async def agent_endpoint(body: AgentInput):
+async def agent_endpoint(
+    body: AgentInput, account: dict = Depends(current_account)
+):
+    agent_limiter.hit(account["id"])
     analytics = build_fitness_summary(
         measurements=body.measurements,
         load_logs=body.load_logs,
@@ -130,7 +134,7 @@ async def agent_endpoint(body: AgentInput):
 
     for item in body.historico[-8:]:
         if item.role in {"user", "assistant"}:
-            messages.append(item.model_dump())
+            messages.append({"role": item.role, "content": item.content[:4000]})
 
     messages.append(
         {
@@ -146,9 +150,10 @@ async def agent_endpoint(body: AgentInput):
     try:
         answer = await HermesClient().chat(
             messages=messages,
-            session_key=f"fitsaas:user:{body.user_id or 'local'}",
+            session_key=f"fitsaas:user:{account['id']}",
         )
-    except (httpx.HTTPStatusError, httpx.RequestError, RuntimeError, Exception):
+    except Exception as exc:
+        logger.warning("Falha ao consultar a IA: %s: %s", type(exc).__name__, exc)
         # Fallback local determinístico em caso de falha do Hermes ou falta de token/chave
         answer = generate_fallback_insight(analytics, body.message)
 

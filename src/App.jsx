@@ -19,16 +19,9 @@ import {
   User,
 } from 'lucide-react';
 
-import { createId, loadDb, saveDb } from './data/store.js';
-
-const API_URL = (() => {
-  // Em produção no Render, deriva a URL do backend a partir do hostname do
-  // frontend (funciona mesmo com sufixo aleatório, ex.: -x05c).
-  if (typeof window !== 'undefined' && /fitsaas-frontend/.test(window.location.hostname)) {
-    return `https://${window.location.hostname.replace('fitsaas-frontend', 'fitsaas-backend')}`;
-  }
-  return import.meta.env.VITE_API_URL || '';
-})();
+import { api } from './api.js';
+import { createId, today } from './data/store.js';
+import { useAccount } from './data/useAccount.js';
 
 const tabs = [
   { id: 'dashboard', label: 'Dashboard', icon: Activity },
@@ -42,118 +35,48 @@ const tabs = [
 const goals = ['Hipertrofia', 'Forca', 'Emagrecimento', 'Manutencao'];
 
 export default function App() {
-  const [db, setDb] = useState(loadDb);
-  const [currentUserId, setCurrentUserId] = useState(() => localStorage.getItem('fitsaas_session_user') || '');
+  const session = useAccount();
+  const { status, account, db, update: updateDb } = session;
   const [activeTab, setActiveTab] = useState('dashboard');
-  const [storageReady, setStorageReady] = useState(false);
 
-  useEffect(() => {
-    saveDb(db);
-    if (!storageReady) return;
+  const currentUser = useMemo(
+    () => (account && db ? { ...db.profile, id: account.id, email: account.email } : null),
+    [account, db]
+  );
 
-    const timeout = window.setTimeout(() => {
-      fetch(`${API_URL}/api/state`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ state: db }),
-      }).catch(() => {
-        // The app keeps working with the browser cache if the API is offline.
-      });
-    }, 350);
-
-    return () => window.clearTimeout(timeout);
-  }, [db, storageReady]);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    fetch(`${API_URL}/api/state`)
-      .then(async (response) => {
-        if (!response.ok) return null;
-        return readResponseJson(response);
-      })
-      .then((data) => {
-        if (!cancelled && data?.state) {
-          setDb(data.state);
-        }
-      })
-      .catch(() => {
-        // Local cache remains available during backend downtime.
-      })
-      .finally(() => {
-        if (!cancelled) setStorageReady(true);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const currentUser = db.users.find((user) => user.id === currentUserId) || null;
-
-  useEffect(() => {
-    if (currentUser) {
-      localStorage.setItem('fitsaas_session_user', currentUser.id);
-    } else {
-      localStorage.removeItem('fitsaas_session_user');
-    }
-  }, [currentUser]);
-
-  const userData = useUserData(db, currentUser?.id);
+  const userData = useUserData(db);
   const analyticsState = useAnalytics(currentUser, userData);
 
-  const updateDb = (updater) => {
-    setDb((current) => updater(current));
-  };
-
-  const login = ({ email, senha }) => {
-    const user = db.users.find((item) => item.email.trim().toLowerCase() === email.trim().toLowerCase() && item.senha === senha);
-    if (!user) return false;
-    setCurrentUserId(user.id);
+  const login = async (credentials) => {
+    await session.login(credentials);
     setActiveTab('dashboard');
-    return true;
   };
 
-  const createAccount = (payload) => {
-    const exists = db.users.some((item) => item.email.trim().toLowerCase() === payload.email.trim().toLowerCase());
-    if (exists) return { ok: false, error: 'Este email ja esta cadastrado.' };
-
-    const user = {
-      id: createId('user'),
-      nome: payload.nome.trim(),
-      email: payload.email.trim(),
-      senha: payload.senha,
-      objetivo: payload.objetivo,
-      meta_semanal: Number(payload.meta_semanal),
-      altura: payload.altura ? Number(payload.altura) : null,
-      peso: payload.peso ? Number(payload.peso) : null,
-      idade: payload.idade ? Number(payload.idade) : null,
+  const createAccount = async (form) => {
+    const profile = {
+      nome: form.nome.trim(),
+      objetivo: form.objetivo,
+      meta_semanal: Number(form.meta_semanal),
+      altura: form.altura ? Number(form.altura) : null,
+      peso: form.peso ? Number(form.peso) : null,
+      idade: form.idade ? Number(form.idade) : null,
       criado_em: today(),
     };
-
-    updateDb((current) => ({
-      ...current,
-      users: [...current.users, user],
-    }));
-    setCurrentUserId(user.id);
+    const imported = await session.register({ email: form.email.trim(), senha: form.senha, profile });
     setActiveTab('dashboard');
-    return { ok: true, userId: user.id };
+    if (!imported) await generatePlan(profile);
   };
 
   const updateProfile = (payload) => {
     updateDb((current) => ({
       ...current,
-      users: current.users.map((user) =>
-        user.id === currentUser.id
-          ? {
-              ...user,
-              nome: payload.nome.trim(),
-              objetivo: payload.objetivo,
-              meta_semanal: Number(payload.meta_semanal),
-              altura: payload.altura ? Number(payload.altura) : null,
-            }
-          : user
-      ),
+      profile: {
+        ...current.profile,
+        nome: payload.nome.trim(),
+        objetivo: payload.objetivo,
+        meta_semanal: Number(payload.meta_semanal),
+        altura: payload.altura ? Number(payload.altura) : null,
+      },
     }));
   };
 
@@ -164,7 +87,6 @@ export default function App() {
         ...current.workout_plans,
         {
           id: createId('plan'),
-          user_id: currentUser.id,
           nome: payload.nome.trim(),
           tipo: payload.tipo.trim() || 'A',
           created_at: today(),
@@ -216,7 +138,6 @@ export default function App() {
         ...current.load_logs,
         {
           id: createId('log'),
-          user_id: currentUser.id,
           exercise_id: payload.exercise_id,
           peso_kg: Number(payload.peso_kg),
           reps: Number(payload.reps),
@@ -234,7 +155,6 @@ export default function App() {
         ...current.measurements,
         {
           id: createId('measurement'),
-          user_id: currentUser.id,
           ...numberize(payload),
           data: payload.data || today(),
           timestamp: Date.now(),
@@ -243,19 +163,16 @@ export default function App() {
     }));
   };
 
-  const generatePlan = async ({ userId, diasSemana, objetivo, peso, altura, idade }) => {
+  const generatePlan = async ({ meta_semanal, objetivo, peso, altura, idade }) => {
     try {
-      const response = await fetch(`${API_URL}/api/gerar-treino`, {
+      const data = await api('/gerar-treino', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dias_semana: diasSemana, objetivo, peso, altura, idade }),
+        body: { dias_semana: meta_semanal || 4, objetivo, peso, altura, idade },
       });
-      const data = await readResponseJson(response);
-      if (!response.ok || !data?.treinos?.length) return { ok: false };
+      if (!data?.treinos?.length) return { ok: false };
 
       const plans = data.treinos.map((treino) => ({
         id: createId('plan'),
-        user_id: userId,
         tipo: `Treino ${treino.dia}`,
         nome: treino.nome,
         created_at: today(),
@@ -287,20 +204,15 @@ export default function App() {
     }
   };
 
-  const generatePlanForUser = (user) => {
-    const latest = userData.measurements.at(-1);
-    return generatePlan({
-      userId: user.id,
-      diasSemana: user.meta_semanal || 4,
-      objetivo: user.objetivo,
-      peso: user.peso ?? latest?.peso ?? null,
-      altura: user.altura ?? null,
-      idade: user.idade ?? null,
-    });
-  };
+  const generatePlanForUser = (user) =>
+    generatePlan({ ...user, peso: user.peso ?? userData.measurements.at(-1)?.peso ?? null });
+
+  if (status === 'loading' || status === 'offline') {
+    return <ConnectionScreen offline={status === 'offline'} onRetry={session.retry} onForget={session.forget} />;
+  }
 
   if (!currentUser) {
-    return <AuthScreen onLogin={login} onCreateAccount={createAccount} onGeneratePlan={generatePlan} />;
+    return <AuthScreen notice={session.notice} onLogin={login} onCreateAccount={createAccount} />;
   }
 
   return (
@@ -321,7 +233,7 @@ export default function App() {
             <span className="hidden sm:inline text-sm text-slate-600">{currentUser.nome}</span>
             <button
               type="button"
-              onClick={() => setCurrentUserId('')}
+              onClick={session.logout}
               title="Sair"
               className="h-9 w-9 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-950 inline-flex items-center justify-center"
             >
@@ -352,6 +264,15 @@ export default function App() {
       </header>
 
       <main className="max-w-7xl mx-auto p-4 sm:p-6">
+        {session.saveError && (
+          <p role="alert" className="mb-4 text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg p-3">{session.saveError}</p>
+        )}
+        {session.notice && (
+          <div role="status" className="mb-4 text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-3 flex items-start justify-between gap-3">
+            <span>{session.notice}</span>
+            <button type="button" onClick={session.dismissNotice} className="font-medium shrink-0">Ok</button>
+          </div>
+        )}
         {activeTab === 'dashboard' && (
           <Dashboard user={currentUser} userData={userData} analyticsState={analyticsState} onOpenInsights={() => setActiveTab('insights')} />
         )}
@@ -379,7 +300,24 @@ export default function App() {
   );
 }
 
-function AuthScreen({ onLogin, onCreateAccount, onGeneratePlan }) {
+function ConnectionScreen({ offline, onRetry, onForget }) {
+  return (
+    <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center gap-4 p-5 text-center">
+      <Activity size={30} className="text-emerald-500" />
+      <p className="text-sm text-slate-300">
+        {offline ? 'Nao foi possivel conectar ao servidor.' : 'Carregando seus dados... O servidor pode levar ate um minuto para acordar.'}
+      </p>
+      {offline && (
+        <div className="flex gap-3">
+          <button type="button" onClick={onRetry} className="h-10 px-4 rounded-lg bg-emerald-600 text-sm font-medium">Tentar novamente</button>
+          <button type="button" onClick={onForget} className="h-10 px-4 rounded-lg border border-slate-600 text-sm">Sair</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AuthScreen({ notice, onLogin, onCreateAccount }) {
   const [mode, setMode] = useState('login');
   const [loginForm, setLoginForm] = useState({ email: '', senha: '' });
   const [signupForm, setSignupForm] = useState({
@@ -393,36 +331,23 @@ function AuthScreen({ onLogin, onCreateAccount, onGeneratePlan }) {
     idade: '',
   });
   const [error, setError] = useState('');
-  const [generating, setGenerating] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
-  const submitLogin = (event) => {
+  const submit = async (event) => {
     event.preventDefault();
     setError('');
-    if (!onLogin(loginForm)) setError('Email ou senha invalidos.');
-  };
-
-  const submitSignup = async (event) => {
-    event.preventDefault();
-    setError('');
-    if (!signupForm.nome.trim() || !signupForm.email.trim() || signupForm.senha.length < 3) {
-      setError('Preencha nome, email e senha com pelo menos 3 caracteres.');
+    if (mode === 'signup' && (!signupForm.nome.trim() || !signupForm.email.trim() || signupForm.senha.length < 8)) {
+      setError('Preencha nome, email e senha com pelo menos 8 caracteres.');
       return;
     }
-    const result = onCreateAccount(signupForm);
-    if (!result.ok) {
-      setError(result.error);
-      return;
+    setSubmitting(true);
+    try {
+      await (mode === 'login' ? onLogin(loginForm) : onCreateAccount(signupForm));
+    } catch (submitError) {
+      setError(submitError.status === 422 ? 'Confira o email e a senha informados.' : submitError.message);
+    } finally {
+      setSubmitting(false);
     }
-    setGenerating(true);
-    await onGeneratePlan({
-      userId: result.userId,
-      diasSemana: Number(signupForm.meta_semanal),
-      objetivo: signupForm.objetivo,
-      peso: signupForm.peso || null,
-      altura: signupForm.altura || null,
-      idade: signupForm.idade || null,
-    });
-    setGenerating(false);
   };
 
   return (
@@ -459,7 +384,7 @@ function AuthScreen({ onLogin, onCreateAccount, onGeneratePlan }) {
           </button>
         </div>
 
-        <form onSubmit={mode === 'login' ? submitLogin : submitSignup} className="bg-white rounded-lg p-5 shadow-xl space-y-4">
+        <form onSubmit={submit} className="bg-white rounded-lg p-5 shadow-xl space-y-4">
           {mode === 'signup' && (
             <Field label="Nome" value={signupForm.nome} onChange={(value) => setSignupForm((current) => ({ ...current, nome: value }))} />
           )}
@@ -528,11 +453,12 @@ function AuthScreen({ onLogin, onCreateAccount, onGeneratePlan }) {
             </div>
           )}
 
-          {error && <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg p-3">{error}</p>}
+          {mode === 'login' && notice && <p className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-3">{notice}</p>}
+          {error && <p role="alert" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg p-3">{error}</p>}
 
-          <button disabled={generating} className="w-full bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg py-3 font-medium inline-flex items-center justify-center gap-2 disabled:opacity-60">
+          <button disabled={submitting} className="w-full bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg py-3 font-medium inline-flex items-center justify-center gap-2 disabled:opacity-60">
             {mode === 'login' ? <LogIn size={17} /> : <Plus size={17} />}
-            {mode === 'login' ? 'Entrar' : generating ? 'Criando conta e gerando treino...' : 'Criar conta'}
+            {submitting ? 'Aguarde...' : mode === 'login' ? 'Entrar' : 'Criar conta'}
           </button>
         </form>
       </div>
@@ -969,22 +895,17 @@ function InsightsView({ user, userData, analyticsState }) {
     setSending(true);
 
     try {
-      const response = await fetch(`${API_URL}/api/agent`, {
+      const data = await api('/agent', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          user_id: user.id,
+        body: {
           meta_semanal: user.meta_semanal,
           measurements: userData.measurements,
           load_logs: userData.logs,
           exercises: userData.exercises,
           message,
           historico: history,
-        }),
+        },
       });
-
-      const data = await readResponseJson(response);
-      if (!response.ok) throw new Error(data?.detail || 'Nao foi possivel consultar o Hermes.');
 
       setMessages((current) => [...current, { role: 'assistant', content: data.resposta }]);
     } catch (sendError) {
@@ -1120,17 +1041,17 @@ function ProfileView({ user, onSave }) {
   );
 }
 
-function useUserData(db, userId) {
+function useUserData(db) {
   return useMemo(() => {
-    if (!userId) return { plans: [], exercises: [], logs: [], measurements: [] };
-    const plans = db.workout_plans.filter((plan) => plan.user_id === userId);
+    if (!db) return { plans: [], exercises: [], logs: [], measurements: [] };
+    const plans = db.workout_plans;
     const planIds = new Set(plans.map((plan) => plan.id));
     const exercises = db.exercises.filter((exercise) => planIds.has(exercise.plan_id));
     const exerciseIds = new Set(exercises.map((exercise) => exercise.id));
-    const logs = db.load_logs.filter((log) => log.user_id === userId && exerciseIds.has(log.exercise_id)).sort(sortByDateAsc);
-    const measurements = db.measurements.filter((measurement) => measurement.user_id === userId).sort(sortByDateAsc);
+    const logs = db.load_logs.filter((log) => exerciseIds.has(log.exercise_id)).sort(sortByDateAsc);
+    const measurements = [...db.measurements].sort(sortByDateAsc);
     return { plans, exercises, logs, measurements };
-  }, [db, userId]);
+  }, [db]);
 }
 
 function useAnalytics(user, userData) {
@@ -1143,7 +1064,6 @@ function useAnalytics(user, userData) {
     () =>
       user
         ? {
-            user_id: user.id,
             meta_semanal: user.meta_semanal,
             measurements: userData.measurements,
             load_logs: userData.logs,
@@ -1159,16 +1079,7 @@ function useAnalytics(user, userData) {
     setLoading(true);
     setError('');
 
-    fetch(`${API_URL}/api/analytics`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    })
-      .then(async (response) => {
-        const data = await readResponseJson(response);
-        if (!response.ok) throw new Error(data?.detail || 'Backend indisponivel.');
-        return data;
-      })
+    api('/analytics', { method: 'POST', body: payload })
       .then((data) => {
         if (!cancelled) setAnalytics(data);
       })
@@ -1207,16 +1118,7 @@ function useProgression(user, userData) {
     if (!payload) return;
     let cancelled = false;
 
-    fetch(`${API_URL}/api/progressao`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    })
-      .then(async (response) => {
-        const data = await readResponseJson(response);
-        if (!response.ok) throw new Error(data?.detail || 'Backend indisponivel.');
-        return data;
-      })
+    api('/progressao', { method: 'POST', body: payload })
       .then((data) => {
         if (!cancelled) setAlertas(data?.alertas || []);
       })
@@ -1364,20 +1266,6 @@ function numberize(values) {
       return [key, value === '' || value == null ? null : Number(value)];
     })
   );
-}
-
-async function readResponseJson(response) {
-  const text = await response.text();
-  if (!text) return null;
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
-
-function today() {
-  return new Date().toISOString().slice(0, 10);
 }
 
 function sortByDateAsc(a, b) {

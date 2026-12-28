@@ -82,21 +82,30 @@ Somente o chat de Insights IA depende do Hermes.
 Para usar o Hermes em nuvem, configure `HERMES_BASE_URL` com a URL publica ou
 privada do servidor onde o gateway estiver hospedado.
 
+## Contas e seguranca
+
+- Login em `/api/auth/register`, `/api/auth/login` e `/api/auth/logout`.
+- Senhas guardadas apenas como hash scrypt com salt.
+- Sessoes de 30 dias; o banco guarda so o hash do token.
+- Todas as outras rotas `/api` exigem `Authorization: Bearer <token>`.
+- Limites por instancia: 10 logins por email a cada 15 min, 30 cadastros por
+  hora no total e 30 perguntas a IA por usuario por hora.
+
+Ainda nao ha recuperacao nem troca de senha.
+
 ## Persistencia
 
-O backend possui uma primeira camada de persistencia em SQLite:
+Cada conta tem seu proprio registro. Com `DATABASE_URL` definida o backend usa
+PostgreSQL; sem ela, SQLite em `backend/data/` (somente desenvolvimento). As
+tabelas sao criadas ao iniciar.
 
-```text
-users
-workout_plans
-exercises
-load_logs
-measurements
-```
+No Render, **configure `DATABASE_URL`**: o disco do plano gratuito e
+temporario e o SQLite e apagado a cada deploy ou reinicio.
 
-O frontend sincroniza o estado da aplicacao com `/api/state`.
-Para producao, a proxima evolucao recomendada e migrar a persistencia para
-PostgreSQL/Supabase com autenticacao propria.
+Cada gravacao informa a revisao que o cliente conhece. Se outro dispositivo
+gravou antes, a API responde 409 em vez de sobrescrever.
+
+Arquivos de banco contem dados pessoais e nunca devem ir para o git.
 
 ## Testes
 
@@ -105,6 +114,9 @@ Dentro de `backend`:
 ```bash
 python -m unittest discover -s tests
 ```
+
+Para rodar tambem contra PostgreSQL, defina `TEST_DATABASE_URL` com um banco
+descartavel (as contas dele sao apagadas).
 
 Build do frontend:
 
